@@ -16,6 +16,7 @@ def service_secret():
 
 @app.post("/secret")
 def service_secret1(secret_data: SecretCreate):
+    secret_id = secrets.token_urlsafe(16)
     return {
-        "secret_id": "random"
+        "secret_id": secret_id
     }
