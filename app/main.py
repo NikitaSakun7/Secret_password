@@ -1,6 +1,6 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
@@ -53,12 +53,25 @@ def service_secret_Post(secret_data: SecretCreate):
 
 @app.get("/secret/{secret_id}")
 def service_secret_id(secret_id: str, data_read: SecretRead):
-    data  = secrets_store[secret_id]
+    if secret_id not in secrets_store:
+        raise HTTPException(
+        status_code=404,
+        detail="Secret not found")
+    else:
+        data = secrets_store[secret_id]
     encrypted_message = data["message"]
-    data1 = fer_key(encrypted_message.encode(), data["salt"])
-    chifr = Fernet(data1)
-    decrypted_bytes = chifr.decrypt(encrypted_message)
-    decrypted_message = decrypted_bytes.decode()
+    salt = data["salt"]
+    fernet_key = fer_key(data_read.passphrase.encode(), salt)
+    chifr = Fernet(fernet_key)
+    try:
+        decrypted_bytes = chifr.decrypt(encrypted_message)
+        decrypted_message = decrypted_bytes.decode()
+        print("Успешно расшифровано")
+    except InvalidToken:
+        print("Ошибка: Токен недействителен (поврежденные данные или неверный ключ)")
+        raise HTTPException(
+            status_code=403,
+            detail="Wrong passphrase")
     del secrets_store[secret_id]
     return {
         "message": decrypted_message
