@@ -3,6 +3,8 @@ from pydantic import BaseModel, Field
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Scope, Receive, Send, Message
 
 import secrets
 import base64
@@ -14,8 +16,71 @@ MAX_PASSPHRASE_LENGTH = 128
 SECRET_TTL_SECONDS = 60 * 60
 CLEANUP_INTERVAL_SECONDS = 60
 
+class RequestBodyTooLarge(HTTPException):
+    def __init__(self):
+        super().__init__(
+            status_code=413,
+            detail="Request body is too large",
+        )
+
+class RequestBodyLimitMiddleware:
+    def __init__(self, app: ASGIApp, max_body_size: int):
+        self.app = app
+        self.max_body_size = max_body_size
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+
+            return
+
+        headers = dict(scope.get("headers", []))
+        content_length = headers.get(b"content-length")
+        if content_length is not None:
+            declared_size = int(content_length)
+            if declared_size > self.max_body_size:
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request body is too large"},
+                )
+                await response(scope, receive, send)
+                return
+        received_size = 0
+
+        async def receive_with_limit() -> Message:
+            nonlocal received_size
+
+            message = await receive()
+
+            if message["type"] == "http.request":
+                body_chunk = message.get("body", b"")
+                received_size += len(body_chunk)
+                if received_size > self.max_body_size:
+                    raise RequestBodyTooLarge()
+
+            return message
+
+        try:
+            await self.app(scope, receive_with_limit, send)
+        except RequestBodyTooLarge:
+            response = JSONResponse(
+                status_code=413,
+                content={"detail": "Request body is too large"},
+            )
+            await response(scope, receive, send)
+            return
+
 
 app = FastAPI()
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    max_body_size=MAX_BODY_SIZE,
+)
 secrets_store = {} #хранение секретов
 
 # Получаем Fernet-ключ из пароля и соли с помощью PBKDF2.
