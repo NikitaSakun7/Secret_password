@@ -5,18 +5,19 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Scope, Receive, Send, Message
+from contextlib import asynccontextmanager
 
 import secrets
 import base64
 import time
+import asyncio
 
 #лимиты на запросы и отправку
 MAX_BODY_SIZE = 16 * 1024
 MAX_MESSAGE_LENGTH = 5_000
 MAX_PASSPHRASE_LENGTH = 128
-SECRET_TTL_SECONDS = 3 * 60
+SECRET_TTL_SECONDS = 5 * 60
 CLEANUP_INTERVAL_SECONDS = 60
-
 
 class RequestBodyTooLarge(HTTPException):
     def __init__(self):
@@ -78,12 +79,45 @@ class RequestBodyLimitMiddleware:
             return
 
 
-app = FastAPI()
+secrets_store = {} #хранение секретов
+
+def cleanup_expired_secrets():
+    now = time.time()
+    expired_ids = []
+
+    for secret_id, data in secrets_store.items():
+        if now >= data["expires_at"]:
+            expired_ids.append(secret_id)
+
+    for expired_id in expired_ids:
+        secrets_store.pop(expired_id, None)
+
+
+async def cleanup_loop():
+    while True:
+        cleanup_expired_secrets()
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cleanup_task = asyncio.create_task(cleanup_loop())
+
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+
+app = FastAPI(lifespan=lifespan)
 app.add_middleware(
     RequestBodyLimitMiddleware,
     max_body_size=MAX_BODY_SIZE,
 )
-secrets_store = {} #хранение секретов
 
 # Получаем Fernet-ключ из пароля и соли с помощью PBKDF2.
 def fer_key(passphrase_bytes, salt):
@@ -140,7 +174,7 @@ def service_secret_id(secret_id: str, data_read: SecretRead):
 
     data = secrets_store[secret_id]
     secret_time = data["expires_at"]
-    if time.time() >= secret_time:
+    if time.time()  >= secret_time:
         del secrets_store[secret_id]
         raise HTTPException(
             status_code=404,

@@ -1,7 +1,13 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app, secrets_store
+from app.main import (
+    app,
+    cleanup_expired_secrets,
+    secrets_store,
+)
 
 
 client = TestClient(app)
@@ -9,7 +15,7 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def clear_secrets_store():
-    """Очищает хранилище перед каждым тестом и после него."""
+    """Очищает хранилище до и после каждого теста."""
     secrets_store.clear()
 
     yield
@@ -60,3 +66,29 @@ def test_body_larger_than_http_limit_returns_413():
     assert response.json() == {
         "detail": "Request body is too large",
     }
+
+
+def test_cleanup_removes_expired_secret():
+    secrets_store["expired-secret"] = {
+        "message": b"encrypted-message",
+        "salt": b"test-salt",
+        # Срок действия закончился одну секунду назад.
+        "expires_at": time.time() - 1,
+    }
+
+    cleanup_expired_secrets()
+
+    assert "expired-secret" not in secrets_store
+
+
+def test_cleanup_keeps_active_secret():
+    secrets_store["active-secret"] = {
+        "message": b"encrypted-message",
+        "salt": b"test-salt",
+        # Срок действия закончится через 60 секунд.
+        "expires_at": time.time() + 60,
+    }
+
+    cleanup_expired_secrets()
+
+    assert "active-secret" in secrets_store
