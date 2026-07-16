@@ -131,6 +131,27 @@ def fer_key(passphrase_bytes, salt):
     key_64 = base64.urlsafe_b64encode(key_kdf)
     return key_64
 
+
+DUMMY_SALT = secrets.token_bytes(16)
+
+DUMMY_TOKEN = Fernet(
+    Fernet.generate_key()
+).encrypt(b"dummy-secret")
+
+def perform_dummy_crypto(passphrase: str) -> None:
+
+    dummy_key = fer_key(
+        passphrase.encode(),
+        DUMMY_SALT,
+    )
+    dummy_fernet = Fernet(dummy_key)
+
+    try:
+        dummy_fernet.decrypt(DUMMY_TOKEN)
+    except InvalidToken:
+        pass
+
+
 class SecretCreate(BaseModel):
     message: str = Field(..., min_length = 1, max_length = MAX_MESSAGE_LENGTH)
     passphrase: str = Field(..., min_length = 8, max_length = MAX_PASSPHRASE_LENGTH)
@@ -166,38 +187,56 @@ def service_secret_Post(secret_data: SecretCreate):
 
 # повторно получаем ключ из введённого пароля и сохранённой соли
 @app.post("/secret/{secret_id}/reveal")
-def service_secret_id(secret_id: str, data_read: SecretRead):
+def service_secret_id(
+    secret_id: str,
+    data_read: SecretRead,
+):
+    # Неизвестный ID.
     if secret_id not in secrets_store:
-        raise HTTPException(
-        status_code=404,
-        detail="Secret not found")
+        perform_dummy_crypto(data_read.passphrase)
 
-    data = secrets_store[secret_id]
-    secret_time = data["expires_at"]
-    if time.time()  >= secret_time:
-        del secrets_store[secret_id]
         raise HTTPException(
             status_code=404,
-            detail="Secret not found")
+            detail="Secret not found",
+        )
+
+    data = secrets_store[secret_id]
+
+    # Просроченный секрет.
+    if time.time() >= data["expires_at"]:
+        del secrets_store[secret_id]
+
+        perform_dummy_crypto(data_read.passphrase)
+
+        raise HTTPException(
+            status_code=404,
+            detail="Secret not found",
+        )
 
     encrypted_message = data["message"]
     salt = data["salt"]
-    fernet_key = fer_key(data_read.passphrase.encode(), salt)
+
+    fernet_key = fer_key(
+        data_read.passphrase.encode(),
+        salt,
+    )
     chifr = Fernet(fernet_key)
 
-    # неверный пароль создаст другой ключ, поэтому Fernet вызовет InvalidToken.
     try:
         decrypted_bytes = chifr.decrypt(encrypted_message)
         decrypted_message = decrypted_bytes.decode()
-        print("Успешно расшифровано")
-    except InvalidToken:
-        print("Ошибка: Токен недействителен (поврежденные данные или неверный ключ)")
-        raise HTTPException(
-            status_code=403,
-            detail="Wrong passphrase")
 
-    #удаляем секрет после успешной расшифровки
+    except InvalidToken:
+        # Ответ такой же, как для неизвестного и просроченного ID.
+        # Секрет при неправильном пароле не удаляется.
+        raise HTTPException(
+            status_code=404,
+            detail="Secret not found",
+        )
+
+    # Одноразовый секрет удаляется только после успешного раскрытия.
     del secrets_store[secret_id]
+
     return {
-        "message": decrypted_message
+        "message": decrypted_message,
     }

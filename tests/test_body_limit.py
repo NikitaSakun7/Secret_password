@@ -92,3 +92,44 @@ def test_cleanup_keeps_active_secret():
     cleanup_expired_secrets()
 
     assert "active-secret" in secrets_store
+
+def test_unknown_id_and_wrong_password_return_same_response():
+    # Запрос с несуществующим ID.
+    unknown_response = client.post(
+        "/secret/nonexistent-secret-id/reveal",
+        json={
+            "passphrase": "password123",
+        },
+    )
+
+    # Создаём настоящий секрет.
+    create_response = client.post(
+        "/secret",
+        json={
+            "message": "Секретное сообщение",
+            "passphrase": "correct-password",
+        },
+    )
+
+    secret_id = create_response.json()["secret_id"]
+
+    # Пытаемся раскрыть настоящий секрет неправильным паролем.
+    wrong_password_response = client.post(
+        f"/secret/{secret_id}/reveal",
+        json={
+            "passphrase": "wrong-password",
+        },
+    )
+
+    # Оба ответа должны быть полностью одинаковыми.
+    assert unknown_response.status_code == wrong_password_response.status_code
+    assert unknown_response.json() == wrong_password_response.json()
+
+    # Дополнительно проверяем ожидаемый результат.
+    assert unknown_response.status_code == 404
+    assert unknown_response.json() == {
+        "detail": "Secret not found",
+    }
+
+    # Неправильный пароль не должен удалять настоящий секрет.
+    assert secret_id in secrets_store
