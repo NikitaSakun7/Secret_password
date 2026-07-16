@@ -8,13 +8,15 @@ from starlette.types import ASGIApp, Scope, Receive, Send, Message
 
 import secrets
 import base64
+import time
 
 #лимиты на запросы и отправку
 MAX_BODY_SIZE = 16 * 1024
 MAX_MESSAGE_LENGTH = 5_000
 MAX_PASSPHRASE_LENGTH = 128
-SECRET_TTL_SECONDS = 60 * 60
+SECRET_TTL_SECONDS = 3 * 60
 CLEANUP_INTERVAL_SECONDS = 60
+
 
 class RequestBodyTooLarge(HTTPException):
     def __init__(self):
@@ -113,6 +115,7 @@ def service_secret_Get():
 def service_secret_Post(secret_data: SecretCreate):
     secret_id = secrets.token_urlsafe(16) #создаём айди секрета
     salt = secrets.token_bytes(16) #случайная соль для каждого секрета
+    expires_at = time.time() + SECRET_TTL_SECONDS
     chifr = fer_key(secret_data.passphrase.encode(), salt)
     key = Fernet(chifr)
     chifr_message = key.encrypt(secret_data.message.encode())
@@ -120,21 +123,29 @@ def service_secret_Post(secret_data: SecretCreate):
     #сохраняем шифротекст и соль
     secrets_store[secret_id] = {
         "message" : chifr_message,
-        "salt": salt
+        "salt": salt,
+        "expires_at" : expires_at,
     }
     return {
         "secret_id": secret_id
     }
 
 # повторно получаем ключ из введённого пароля и сохранённой соли
-@app.get("/secret/{secret_id}")
+@app.post("/secret/{secret_id}/reveal")
 def service_secret_id(secret_id: str, data_read: SecretRead):
     if secret_id not in secrets_store:
         raise HTTPException(
         status_code=404,
         detail="Secret not found")
-    else:
-        data = secrets_store[secret_id]
+
+    data = secrets_store[secret_id]
+    secret_time = data["expires_at"]
+    if time.time() >= secret_time:
+        del secrets_store[secret_id]
+        raise HTTPException(
+            status_code=404,
+            detail="Secret not found")
+
     encrypted_message = data["message"]
     salt = data["salt"]
     fernet_key = fer_key(data_read.passphrase.encode(), salt)
