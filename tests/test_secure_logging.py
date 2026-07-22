@@ -10,13 +10,10 @@ from app.main import (
 )
 
 
+# Очищает временное хранилище секретов перед каждым тестом
+# и повторно очищает его после завершения теста.
 @pytest.fixture(autouse=True)
 def clear_secrets_store():
-    """
-    Очищает хранилище перед каждым тестом и после него.
-
-    Благодаря этому тесты не зависят друг от друга.
-    """
     secrets_store.clear()
 
     yield
@@ -24,13 +21,10 @@ def clear_secrets_store():
     secrets_store.clear()
 
 
+# Разбирает перехваченный вывод приложения построчно.
+# Корректные JSON-объекты добавляются в итоговый список,
+# а пустые строки и посторонний вывод пропускаются.
 def parse_json_logs(output: str) -> list[dict]:
-    """
-    Преобразует строки JSON-логов в список словарей.
-
-    Сторонние строки, которые не являются JSON,
-    пропускаются.
-    """
     logs = []
 
     for line in output.splitlines():
@@ -50,11 +44,10 @@ def parse_json_logs(output: str) -> list[dict]:
     return logs
 
 
+# Проверяет работу процессора безопасного логирования.
+# Разрешённые служебные поля должны остаться в событии,
+# а чувствительные данные должны быть полностью удалены.
 def test_safe_processor_removes_sensitive_fields():
-    """
-    Проверяет, что защитный процессор удаляет
-    потенциально чувствительные поля.
-    """
     event_dict = {
         "event": "secret_created",
         "service": "secret_service",
@@ -98,15 +91,12 @@ def test_safe_processor_removes_sensitive_fields():
     assert "salt" not in result
 
 
+# Проверяет логирование успешного создания секрета.
+# Лог должен быть корректным JSON и содержать идентификатор,
+# но не должен раскрывать сообщение, passphrase, соль или шифротекст.
 def test_secret_created_log_is_json_and_safe(capfd):
-    """
-    Проверяет лог успешного создания секрета.
-
-    В логе должен быть идентификатор секрета,
-    но не сообщение и не пароль.
-    """
     secret_message = "PRIVATE_MESSAGE_CREATE_92741"
-    passphrase = "private-password-create-92741"
+    passphrase = "Private-Password-Create-92741!"
 
     with TestClient(app) as client:
         # Удаляем из захваченного вывода лог запуска сервиса.
@@ -162,14 +152,13 @@ def test_secret_created_log_is_json_and_safe(capfd):
     assert "encrypted_message" not in created_log
 
 
+# Проверяет обработку неправильного passphrase.
+# Введённые значения и секретное сообщение не должны попасть
+# в лог, а сам секрет должен остаться доступным для новой попытки.
 def test_wrong_passphrase_is_not_logged(capfd):
-    """
-    Проверяет, что неправильный пароль не записывается
-    в лог и секрет не удаляется.
-    """
     secret_message = "PRIVATE_MESSAGE_WRONG_PASSWORD_92741"
-    correct_passphrase = "correct-password-92741"
-    wrong_passphrase = "wrong-password-92741"
+    correct_passphrase = "Correct-Password-92741!"
+    wrong_passphrase = "Wrong-Password-92741!"
 
     with TestClient(app) as client:
         create_response = client.post(
@@ -232,15 +221,12 @@ def test_wrong_passphrase_is_not_logged(capfd):
     assert "password" not in failed_log
 
 
+# Проверяет безопасное логирование успешного раскрытия секрета.
+# После раскрытия одноразовый секрет должен быть удалён,
+# а открытый текст и passphrase не должны появиться в логах.
 def test_successful_reveal_logs_only_safe_information(capfd):
-    """
-    Проверяет успешное раскрытие одноразового секрета.
-
-    Сообщение и пароль не должны попасть в логи.
-    После раскрытия секрет должен удалиться.
-    """
     secret_message = "PRIVATE_REVEALED_MESSAGE_92741"
-    passphrase = "correct-reveal-password-92741"
+    passphrase = "Correct-Reveal-Password-92741!"
 
     with TestClient(app) as client:
         create_response = client.post(
@@ -313,12 +299,13 @@ def test_successful_reveal_logs_only_safe_information(capfd):
         assert "password" not in log
 
 
+# Проверяет запрос к несуществующему идентификатору секрета.
+# Переданный при чтении passphrase не должен выводиться в лог,
+# а событие должно содержать только безопасную причину отказа.
 def test_unknown_secret_id_does_not_log_passphrase(capfd):
-    """
-    Проверяет безопасное логирование запроса
-    с несуществующим идентификатором.
-    """
     unknown_secret_id = "unknown-secret-id-92741"
+
+    # При чтении строгая парольная политика намеренно не применяется.
     passphrase = "unknown-secret-password-92741"
 
     with TestClient(app) as client:
@@ -363,11 +350,10 @@ def test_unknown_secret_id_does_not_log_passphrase(capfd):
     assert "password" not in failed_log
 
 
+# Проверяет, что каждое событие приложения выводится
+# в формате корректного JSON и может быть разобрано
+# стандартным модулем json без ошибок.
 def test_every_application_log_is_valid_json(capfd):
-    """
-    Проверяет, что события приложения выводятся
-    в корректном JSON-формате.
-    """
     with TestClient(app) as client:
         capfd.readouterr()
 
@@ -375,7 +361,7 @@ def test_every_application_log_is_valid_json(capfd):
             "/secret",
             json={
                 "message": "json format test",
-                "passphrase": "json-password-92741",
+                "passphrase": "Json-Password-92741!",
             },
         )
 

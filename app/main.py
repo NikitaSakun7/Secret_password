@@ -11,8 +11,11 @@ import structlog
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, field_validator
+from pydantic_core import PydanticCustomError
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -24,6 +27,15 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 MAX_BODY_SIZE = 16 * 1024
 MAX_MESSAGE_LENGTH = 5_000
 MAX_PASSPHRASE_LENGTH = 128
+MIN_PASSPHRASE_LENGTH = 12
+
+COMMON_PASSPHRASES = {
+    "password123!",
+    "qwerty123!",
+    "admin123!",
+    "letmein123!",
+    "welcome123!",
+}
 
 SECRET_TTL_SECONDS = 5 * 60
 CLEANUP_INTERVAL_SECONDS = 60
@@ -341,6 +353,34 @@ app.add_middleware(
     max_body_size=MAX_BODY_SIZE,
 )
 
+# Удаляет входные значения из ошибок валидации, чтобы passphrase не возвращался клиенту.
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+):
+    sanitized_errors = []
+
+    for error in exc.errors():
+        sanitized_error = {
+            key: value
+            for key, value in error.items()
+            if key != "input"
+        }
+
+        sanitized_errors.append(
+            sanitized_error
+        )
+
+    return JSONResponse(
+        status_code=422,
+        content=jsonable_encoder(
+            {
+                "detail": sanitized_errors,
+            }
+        ),
+    )
+
 
 # ============================================================
 # Криптография
@@ -404,6 +444,72 @@ def perform_dummy_crypto(
 # Pydantic-модели запросов
 # ============================================================
 
+# Проверяет passphrase по требованиям, применяемым при создании секрета.
+def validate_new_passphrase(
+    passphrase: str,
+) -> str:
+    failed_requirements = []
+
+    if len(passphrase) < MIN_PASSPHRASE_LENGTH:
+        failed_requirements.append(
+            "minimum_length"
+        )
+
+    if not any(
+        character.isupper()
+        for character in passphrase
+    ):
+        failed_requirements.append(
+            "uppercase_letter"
+        )
+
+    if not any(
+        character.islower()
+        for character in passphrase
+    ):
+        failed_requirements.append(
+            "lowercase_letter"
+        )
+
+    if not any(
+        character.isdigit()
+        for character in passphrase
+    ):
+        failed_requirements.append(
+            "digit"
+        )
+
+    if not any(
+        not character.isalnum()
+        and not character.isspace()
+        for character in passphrase
+    ):
+        failed_requirements.append(
+            "special_character"
+        )
+
+    if (
+        passphrase.casefold()
+        in COMMON_PASSPHRASES
+    ):
+        failed_requirements.append(
+            "common_passphrase"
+        )
+
+    if failed_requirements:
+        raise PydanticCustomError(
+            "passphrase_policy",
+            "Passphrase does not meet requirements",
+            {
+                "failed_requirements": (
+                    failed_requirements
+                ),
+            },
+        )
+
+    return passphrase
+
+
 # Проверяет сообщение и пароль при создании секрета.
 class SecretCreate(BaseModel):
     message: str = Field(
@@ -414,9 +520,19 @@ class SecretCreate(BaseModel):
 
     passphrase: str = Field(
         ...,
-        min_length=8,
         max_length=MAX_PASSPHRASE_LENGTH,
     )
+
+    # Применяет строгую парольную политику только при создании секрета.
+    @field_validator("passphrase")
+    @classmethod
+    def validate_passphrase(
+            cls,
+            passphrase: str,
+    ) -> str:
+        return validate_new_passphrase(
+            passphrase
+        )
 
 
 # Проверяет пароль при попытке раскрытия секрета.

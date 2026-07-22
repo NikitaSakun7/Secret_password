@@ -6,22 +6,29 @@ from fastapi.testclient import TestClient
 from app.main import app, secrets_store
 
 
+# Количество измерений для каждого проверяемого сценария.
 NUMBER_OF_MEASUREMENTS = 7
 
-CORRECT_PASSPHRASE = "correct-password"
-WRONG_PASSPHRASE = "wrong-password-123"
-TEST_MESSAGE = "dummy-secret"
+# При создании секрета используется passphrase,
+# соответствующий строгой парольной политике.
+CORRECT_PASSPHRASE = "Correct-Password-42!"
 
+# При раскрытии строгая парольная политика не применяется,
+# поэтому неправильный passphrase может не соответствовать ей.
+WRONG_PASSPHRASE = "wrong-password-123"
+
+TEST_MESSAGE = "dummy-secret"
 UNKNOWN_SECRET_ID = "nonexistent-secret-id"
 
 
+# Отправляет запрос на раскрытие секрета и измеряет
+# продолжительность его обработки с помощью perf_counter.
+# Ожидается единый ответ 404 для обоих проверяемых сценариев.
 def measure_request(
     client: TestClient,
     url: str,
     passphrase: str,
 ) -> float:
-    """Отправляет запрос и возвращает длительность в секундах."""
-
     started_at = time.perf_counter()
 
     response = client.post(
@@ -42,12 +49,13 @@ def measure_request(
     return elapsed_time
 
 
+# Преобразует длительность измерений из секунд
+# в миллисекунды и выводит минимум, максимум,
+# среднее значение и медиану.
 def print_results(
     title: str,
     measurements: list[float],
 ) -> None:
-    """Выводит статистику измерений в миллисекундах."""
-
     values_ms = [
         measurement * 1000
         for measurement in measurements
@@ -65,6 +73,9 @@ def print_results(
     print(f"Медиана: {statistics.median(values_ms):.2f} мс")
 
 
+# Создаёт тестовый секрет, выполняет прогрев,
+# сравнивает время ответа для неизвестного идентификатора
+# и существующего секрета с неправильным passphrase.
 def main() -> None:
     secrets_store.clear()
 
@@ -123,13 +134,15 @@ def main() -> None:
                     )
                 )
 
-            # Неправильный пароль не должен удалить секрет.
+            # Неправильный passphrase не должен удалить секрет.
             if secret_id not in secrets_store:
                 raise RuntimeError(
-                    "Тестовый секрет был удалён после неправильного пароля"
+                    "Тестовый секрет был удалён "
+                    "после неправильного passphrase"
                 )
 
     finally:
+        # Хранилище очищается даже при возникновении ошибки.
         secrets_store.clear()
 
     print_results(
@@ -138,12 +151,17 @@ def main() -> None:
     )
 
     print_results(
-        "Существующий secret_id и неправильный пароль",
+        "Существующий secret_id и неправильный passphrase",
         wrong_password_times,
     )
 
-    unknown_median = statistics.median(unknown_id_times)
-    wrong_password_median = statistics.median(wrong_password_times)
+    unknown_median = statistics.median(
+        unknown_id_times
+    )
+
+    wrong_password_median = statistics.median(
+        wrong_password_times
+    )
 
     difference_ms = abs(
         unknown_median - wrong_password_median
@@ -155,22 +173,29 @@ def main() -> None:
     )
 
     relative_difference = (
-        abs(unknown_median - wrong_password_median)
+        abs(
+            unknown_median
+            - wrong_password_median
+        )
         / slower_time
         * 100
     )
 
     print("\nСравнение")
     print("---------")
+
     print(
         "Абсолютная разница медиан: "
         f"{difference_ms:.2f} мс"
     )
+
     print(
         "Относительная разница медиан: "
         f"{relative_difference:.2f}%"
     )
 
 
+# Запускает измерения только при прямом запуске файла,
+# но не при его импорте из другого модуля.
 if __name__ == "__main__":
     main()
