@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from app import process_hardening
 
 import asyncio
 import base64
@@ -311,9 +312,12 @@ async def cleanup_loop():
         )
 
 
-# Запускает фоновую очистку при старте и останавливает её при завершении.
+# Применяет системную защиту процесса до начала
+# обработки HTTP-запросов и запуска фоновых задач.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    process_hardening.apply_process_hardening()
+
     logger.info(
         "service_started",
         action="startup",
@@ -386,6 +390,16 @@ async def request_validation_exception_handler(
 # Криптография
 # ============================================================
 
+# Перезаписывает содержимое изменяемого буфера нулями,
+# чтобы сократить время хранения чувствительных данных в памяти.
+def wipe_bytearray(
+    buffer: bytearray,
+) -> None:
+    for index in range(
+        len(buffer)
+    ):
+        buffer[index] = 0
+
 # Получает Fernet-ключ из пароля и случайной соли через PBKDF2.
 def fer_key(
     passphrase_bytes,
@@ -419,25 +433,39 @@ DUMMY_TOKEN = Fernet(
 )
 
 
-# Выполняет фиктивную криптографию для неизвестных и просроченных ID.
+# Выполняет фиктивную криптографию для неизвестных
+# и просроченных идентификаторов, после чего очищает
+# временный изменяемый буфер с passphrase.
 def perform_dummy_crypto(
     passphrase: str,
 ) -> None:
-    dummy_key = fer_key(
-        passphrase.encode(),
-        DUMMY_SALT,
-    )
-
-    dummy_fernet = Fernet(
-        dummy_key
+    passphrase_buffer = bytearray(
+        passphrase,
+        encoding="utf-8",
     )
 
     try:
-        dummy_fernet.decrypt(
-            DUMMY_TOKEN
+        dummy_key = fer_key(
+            passphrase_buffer,
+            DUMMY_SALT,
         )
-    except InvalidToken:
-        pass
+
+        dummy_fernet = Fernet(
+            dummy_key
+        )
+
+        try:
+            dummy_fernet.decrypt(
+                DUMMY_TOKEN
+            )
+
+        except InvalidToken:
+            pass
+
+    finally:
+        wipe_bytearray(
+            passphrase_buffer
+        )
 
 
 # ============================================================
@@ -573,11 +601,24 @@ def service_secret_post(
         + SECRET_TTL_SECONDS
     )
 
-    # Получаем ключ из пароля и соли.
-    fernet_key = fer_key(
-        secret_data.passphrase.encode(),
-        salt,
+    # Создаём изменяемый временный буфер с passphrase.
+    passphrase_buffer = bytearray(
+        secret_data.passphrase,
+        encoding="utf-8",
     )
+
+    try:
+        # Получаем ключ из passphrase и индивидуальной соли.
+        fernet_key = fer_key(
+            passphrase_buffer,
+            salt,
+        )
+
+    finally:
+        # Очищаем временный буфер сразу после получения ключа.
+        wipe_bytearray(
+            passphrase_buffer
+        )
 
     # Создаём объект Fernet для шифрования.
     cipher = Fernet(
@@ -662,10 +703,27 @@ def service_secret_id(
     salt = data["salt"]
 
     # Повторно получаем ключ из введённого пароля и сохранённой соли.
-    fernet_key = fer_key(
-        data_read.passphrase.encode(),
-        salt,
+    # Создаём изменяемый временный буфер
+    # с passphrase, полученным от клиента.
+    passphrase_buffer = bytearray(
+        data_read.passphrase,
+        encoding="utf-8",
     )
+
+    try:
+        # Повторно получаем ключ из введённого
+        # passphrase и сохранённой соли.
+        fernet_key = fer_key(
+            passphrase_buffer,
+            salt,
+        )
+
+    finally:
+        # Очищаем временный буфер сразу после
+        # завершения операции получения ключа.
+        wipe_bytearray(
+            passphrase_buffer
+        )
 
     cipher = Fernet(
         fernet_key
